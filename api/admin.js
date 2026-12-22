@@ -333,5 +333,52 @@ export default async function adminHandler(req, res) {
     }
   }
 
+  // --------------------------------------------------------------------------
+  // ACTION: save-product (Upsert product & image into Supabase public.products)
+  // --------------------------------------------------------------------------
+  if (action === 'save-product') {
+    const { product } = req.body || {}
+    if (!product || !product.id || !product.name) {
+      return res.status(400).json({ success: false, error: 'Missing product id or name' })
+    }
+
+    try {
+      const client = getAdminClient()
+      const { data, error } = await client
+        .from('products')
+        .upsert(product, { onConflict: 'id' })
+        .select()
+        .maybeSingle()
+
+      if (error) {
+        return res.status(400).json({ success: false, error: error.message })
+      }
+      return res.status(200).json({ success: true, product: data || product })
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message })
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // ACTION: delete-product (Delete product from Supabase public.products)
+  // --------------------------------------------------------------------------
+  if (action === 'delete-product') {
+    const { productId } = req.body || {}
+    if (!productId) {
+      return res.status(400).json({ success: false, error: 'Missing productId' })
+    }
+
+    try {
+      const client = getAdminClient()
+      const { error } = await client.from('products').delete().eq('id', productId)
+      if (error) {
+        return res.status(400).json({ success: false, error: error.message })
+      }
+      return res.status(200).json({ success: true })
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message })
+    }
+  }
+
   return res.status(400).json({ success: false, error: `Unknown action: ${action}` })
 }

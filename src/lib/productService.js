@@ -285,12 +285,8 @@ export const getProductImage = (p) => {
 
   if (typeof p === 'string') return defaultFallback
 
-  const candidate = p.cardImage || p.image || p.card_image || p.bottle
+  const candidate = p.cardImage || p.image || p.card_image || p.image_url || p.bottle
   if (!candidate || typeof candidate !== 'string' || candidate.trim() === '') {
-    return defaultFallback
-  }
-  // Reject raw base64 data URLs that bloat memory and fail on Vercel
-  if (candidate.startsWith('data:image')) {
     return defaultFallback
   }
   return candidate
@@ -304,11 +300,8 @@ export const getProductBottle = (p) => {
 
   if (typeof p === 'string') return defaultFallback
 
-  const candidate = p.bottle || p.cardImage || p.image
+  const candidate = p.bottle || p.cardImage || p.image || p.card_image || p.image_url
   if (!candidate || typeof candidate !== 'string' || candidate.trim() === '') {
-    return defaultFallback
-  }
-  if (candidate.startsWith('data:image')) {
     return defaultFallback
   }
   return candidate
@@ -324,13 +317,13 @@ const sanitizeProductList = (items, isPodiList = false) => {
     const defaultImg = defaultEntry?.image || (isPodiList ? '/images/custom_thenee/garlic-podi.jpg' : '/images/custom_thenee/herbal-tea-product.jpg')
     const defaultBottle = defaultEntry?.bottle || defaultImg
 
-    let activeImg = item.cardImage || item.image || item.card_image || ''
-    if (!activeImg || activeImg.startsWith('data:image')) {
+    let activeImg = item.cardImage || item.image || item.card_image || item.image_url || ''
+    if (!activeImg || typeof activeImg !== 'string' || activeImg.trim() === '') {
       activeImg = defaultImg
     }
 
     let activeBottle = item.bottle || ''
-    if (!activeBottle || activeBottle.startsWith('data:image')) {
+    if (!activeBottle || typeof activeBottle !== 'string' || activeBottle.trim() === '') {
       activeBottle = defaultBottle
     }
 
@@ -339,6 +332,8 @@ const sanitizeProductList = (items, isPodiList = false) => {
       price: cleanPrice,
       cardImage: activeImg,
       image: activeImg,
+      card_image: activeImg,
+      image_url: activeImg,
       bottle: activeBottle,
       poster: activeImg,
       inStock: item.inStock !== false,
@@ -357,12 +352,12 @@ const formatProductFromDb = (row) => {
   const defaultBottle = defaultEntry?.bottle || defaultImg
 
   let activeImg = row.card_image || row.image || ''
-  if (!activeImg || activeImg.startsWith('data:image')) {
+  if (!activeImg || typeof activeImg !== 'string' || activeImg.trim() === '') {
     activeImg = defaultImg
   }
 
   let activeBottle = row.bottle || ''
-  if (!activeBottle || activeBottle.startsWith('data:image')) {
+  if (!activeBottle || typeof activeBottle !== 'string' || activeBottle.trim() === '') {
     activeBottle = defaultBottle
   }
 
@@ -383,6 +378,8 @@ const formatProductFromDb = (row) => {
     ingredients: row.ingredients || '',
     image: activeImg,
     cardImage: activeImg,
+    card_image: activeImg,
+    image_url: activeImg,
     bottle: activeBottle,
     poster: activeImg,
     inStock: row.in_stock !== false,
@@ -480,8 +477,14 @@ export const productService = {
 
       if (Array.isArray(data) && data.length > 0) {
         const formatted = data.map(formatProductFromDb)
-        const mainProds = sanitizeProductList(formatted.filter((p) => !PODI_IDS.has(p.id)), false)
-        const podiProds = sanitizeProductList(formatted.filter((p) => PODI_IDS.has(p.id)), true)
+        const mainProds = sanitizeProductList(
+          formatted.filter((p) => !PODI_IDS.has(p.id) && p.category !== 'podi'),
+          false
+        )
+        const podiProds = sanitizeProductList(
+          formatted.filter((p) => PODI_IDS.has(p.id) || p.category === 'podi'),
+          true
+        )
 
         if (mainProds.length > 0) {
           memoryProducts = mainProds
@@ -599,12 +602,28 @@ export const productService = {
           updated_at: new Date().toISOString(),
         }
 
-        const { error } = await supabase.from('products').upsert(dbRow, { onConflict: 'id' })
-        if (error) {
-          console.warn('Supabase product upsert warning:', error.message)
-        } else {
-          console.log(`Product "${formattedProduct.name}" successfully committed to cloud database!`)
+        let savedViaApi = false
+        if (typeof window !== 'undefined') {
+          try {
+            const res = await fetch('/api/admin', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'save-product', product: dbRow }),
+            })
+            if (res.ok) {
+              const json = await res.json()
+              if (json.success) savedViaApi = true
+            }
+          } catch { }
         }
+
+        if (!savedViaApi) {
+          const { error } = await supabase.from('products').upsert(dbRow, { onConflict: 'id' })
+          if (error) {
+            throw new Error(error.message || 'Database save failed')
+          }
+        }
+        console.log(`Product "${formattedProduct.name}" successfully committed to cloud database!`)
       } catch (err) {
         console.warn('Supabase saveProduct error:', err)
       }
@@ -631,7 +650,22 @@ export const productService = {
     this.notifyUpdate()
 
     // Delete from Supabase
-    if (isSupabaseConfigured && supabase) {
+    let deletedViaApi = false
+    if (typeof window !== 'undefined') {
+      try {
+        const res = await fetch('/api/admin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete-product', productId }),
+        })
+        if (res.ok) {
+          const json = await res.json()
+          if (json.success) deletedViaApi = true
+        }
+      } catch { }
+    }
+
+    if (!deletedViaApi && isSupabaseConfigured && supabase) {
       try {
         await supabase.from('products').delete().eq('id', productId)
         console.log(`Product "${productId}" removed from database.`)

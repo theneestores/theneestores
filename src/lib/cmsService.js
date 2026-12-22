@@ -512,17 +512,28 @@ export const cmsService = {
     await productService.syncFromDatabase()
     if (supabase) {
       try {
-        const { data, error } = await supabase.from('store_settings').select('settings').eq('key', 'main').maybeSingle()
-        if (data && data.settings) {
-          localStorage.setItem(STORAGE_KEYS.STORE_SETTINGS, JSON.stringify(data.settings))
-          if (Array.isArray(data.settings.deleted_orders) && data.settings.deleted_orders.length > 0) {
+        const [{ data: settingsRes }, { data: contentRes }] = await Promise.all([
+          supabase.from('store_settings').select('settings').eq('key', 'main').maybeSingle(),
+          supabase.from('site_content').select('content').eq('key', 'main').maybeSingle(),
+        ])
+
+        if (contentRes && contentRes.content) {
+          localStorage.setItem(STORAGE_KEYS.SITE_CONTENT, JSON.stringify({ ...DEFAULT_SITE_CONTENT, ...contentRes.content }))
+        }
+
+        if (settingsRes && settingsRes.settings) {
+          localStorage.setItem(STORAGE_KEYS.STORE_SETTINGS, JSON.stringify(settingsRes.settings))
+          if (Array.isArray(settingsRes.settings.deleted_orders) && settingsRes.settings.deleted_orders.length > 0) {
             try {
               const currentDeleted = JSON.parse(localStorage.getItem('thenee_deleted_orders') || '[]')
-              const merged = Array.from(new Set([...currentDeleted, ...data.settings.deleted_orders]))
+              const merged = Array.from(new Set([...currentDeleted, ...settingsRes.settings.deleted_orders]))
               localStorage.setItem('thenee_deleted_orders', JSON.stringify(merged))
               purgeLegacyDemoOrders()
             } catch { }
           }
+        }
+
+        if ((settingsRes && settingsRes.settings) || (contentRes && contentRes.content)) {
           this.notifyUpdate()
         }
       } catch (e) {
