@@ -283,7 +283,105 @@ const Icons = {
       <line x1="12" y1="3" x2="12" y2="15" />
     </svg>
   ),
+  copy: (props) => (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  ),
 }
+
+const CATALOG_CATEGORIES = [
+  { value: 'tea', label: 'Botanical Teas', defaultPrice: 299, defaultImg: '/images/custom_thenee/herbal-tea-product.jpg' },
+  { value: 'superfood', label: 'Superfood Powders', defaultPrice: 249, defaultImg: '/images/custom_thenee/moringa-powder-product.jpg' },
+  { value: 'podi', label: 'Traditional Food Podis', defaultPrice: 180, defaultImg: '/images/custom_thenee/garlic-podi.jpg' },
+  { value: 'mix', label: 'Millet & Kanji Mixes', defaultPrice: 250, defaultImg: '/images/custom_thenee/moringa-powder-product.jpg' },
+  { value: 'oil', label: 'Herbal Oils & Care', defaultPrice: 349, defaultImg: '/images/custom_thenee/herbal-tea-product.jpg' },
+  { value: 'honey', label: 'Raw Honey & Sweeteners', defaultPrice: 399, defaultImg: '/images/custom_thenee/herbal-tea-product.jpg' },
+  { value: 'combo', label: 'Wellness Combos & Sets', defaultPrice: 699, defaultImg: '/images/custom_thenee/food-podis-product.jpg' },
+]
+
+const createEmptyBulkRow = (index = 0) => ({
+  tempId: `bulk-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+  name: '',
+  category: 'tea',
+  price: 299,
+  originalPrice: 399,
+  volume: '100g Pouch',
+  stockCount: 50,
+  badge: 'New Harvest',
+  tagline: '',
+  cardImage: '/images/custom_thenee/herbal-tea-product.jpg',
+})
+
+const compressImageFile = (file) =>
+  new Promise((resolve, reject) => {
+    if (!file) return reject(new Error('No file selected'))
+    const hasImageMime = file.type && file.type.startsWith('image/')
+    const hasImageExt = /\.(png|jpe?g|webp|gif|svg|avif|bmp|jfif)$/i.test(file.name || '')
+    if (!hasImageMime && !hasImageExt) {
+      return reject(new Error('Please select a valid image file (PNG, JPG, WEBP, or SVG).'))
+    }
+    const reader = new FileReader()
+    reader.onload = (e) => {
+      const dataUrl = e.target?.result
+      if (!dataUrl || typeof dataUrl !== 'string') {
+        return reject(new Error('Failed to read image file.'))
+      }
+      const img = new Image()
+      img.onload = () => {
+        const encodeAt = (maxDim, quality) => {
+          let { width, height } = img
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width)
+              width = maxDim
+            } else {
+              width = Math.round((width * maxDim) / height)
+              height = maxDim
+            }
+          }
+          const canvas = document.createElement('canvas')
+          canvas.width = Math.max(1, width)
+          canvas.height = Math.max(1, height)
+          const ctx = canvas.getContext('2d')
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+          let out = ''
+          try {
+            out = canvas.toDataURL('image/webp', quality)
+            if (!out || !out.startsWith('data:image/webp')) {
+              out = canvas.toDataURL('image/jpeg', quality)
+            }
+          } catch {
+            out = canvas.toDataURL('image/jpeg', quality)
+          }
+          return out
+        }
+        try {
+          let optimized = encodeAt(600, 0.82)
+          if (optimized.length > 350000) optimized = encodeAt(480, 0.70)
+          if (optimized.length > 450000) optimized = encodeAt(360, 0.58)
+          resolve(optimized)
+        } catch {
+          if (dataUrl.length > 1500000) {
+            reject(new Error('Image is too large. Please choose a smaller JPG, PNG, or WEBP file.'))
+          } else {
+            resolve(dataUrl)
+          }
+        }
+      }
+      img.onerror = () => {
+        if (dataUrl.length > 1500000) {
+          reject(new Error('Unsupported or oversized image format. Please upload a JPG, PNG, or WEBP.'))
+        } else {
+          resolve(dataUrl)
+        }
+      }
+      img.src = dataUrl
+    }
+    reader.onerror = () => reject(new Error('Failed to read image file.'))
+    reader.readAsDataURL(file)
+  })
 
 const TABS = [
   { id: 'dashboard', label: 'Dashboard & Analytics', icon: 'dashboard' },
@@ -459,6 +557,13 @@ const AdminPortal = ({ onBack }) => {
   const [isSavingProduct, setIsSavingProduct] = useState(false)
   const [isImageDragOver, setIsImageDragOver] = useState(false)
   const productImageInputRef = useRef(null)
+
+  // Bulk Add Catalog Modal
+  const [isBulkAddModalOpen, setIsBulkAddModalOpen] = useState(false)
+  const [bulkRows, setBulkRows] = useState(() => [createEmptyBulkRow(0), createEmptyBulkRow(1), createEmptyBulkRow(2)])
+  const [isBulkSaving, setIsBulkSaving] = useState(false)
+  const [showBulkCsvInput, setShowBulkCsvInput] = useState(false)
+  const [bulkCsvText, setBulkCsvText] = useState('')
 
   // Coupon Editing Modal
   const [isCouponModalOpen, setIsCouponModalOpen] = useState(false)
@@ -1225,95 +1330,26 @@ const AdminPortal = ({ onBack }) => {
     setIsProductModalOpen(true)
   }
 
-  const handleProductImageUpload = (file) => {
+  const handleProductImageUpload = async (file) => {
     if (!file) return
-    const hasImageMime = file.type && file.type.startsWith('image/')
-    const hasImageExt = /\.(png|jpe?g|webp|gif|svg|avif|bmp|jfif)$/i.test(file.name || '')
-    if (!hasImageMime && !hasImageExt) {
-      showToast('Please select a valid image file (PNG, JPG, WEBP, or SVG).')
-      return
-    }
     setIsUploadingProductImage(true)
-    const reader = new FileReader()
-    reader.onload = (e) => {
-      const dataUrl = e.target?.result
-      if (!dataUrl || typeof dataUrl !== 'string') {
-        setIsUploadingProductImage(false)
-        showToast('Failed to read image file.')
-        return
-      }
-      const applyImageToProduct = (imgSrc, toastText) => {
-        setEditingProduct((prev) => (prev ? {
-          ...prev,
-          cardImage: imgSrc,
-          image: imgSrc,
-          card_image: imgSrc,
-          bottle: imgSrc,
-          image_url: imgSrc,
-          poster: imgSrc,
-        } : prev))
-        showToast(toastText)
-      }
-
-      const img = new Image()
-      img.onload = () => {
-        const encodeAt = (maxDim, quality) => {
-          let { width, height } = img
-          if (width > maxDim || height > maxDim) {
-            if (width > height) {
-              height = Math.round((height * maxDim) / width)
-              width = maxDim
-            } else {
-              width = Math.round((width * maxDim) / height)
-              height = maxDim
-            }
-          }
-          const canvas = document.createElement('canvas')
-          canvas.width = Math.max(1, width)
-          canvas.height = Math.max(1, height)
-          const ctx = canvas.getContext('2d')
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-          let out = ''
-          try {
-            out = canvas.toDataURL('image/webp', quality)
-            if (!out || !out.startsWith('data:image/webp')) {
-              out = canvas.toDataURL('image/jpeg', quality)
-            }
-          } catch {
-            out = canvas.toDataURL('image/jpeg', quality)
-          }
-          return out
-        }
-
-        try {
-          let optimized = encodeAt(600, 0.82)
-          if (optimized.length > 350000) optimized = encodeAt(480, 0.70)
-          if (optimized.length > 450000) optimized = encodeAt(360, 0.58)
-          applyImageToProduct(optimized, 'Image uploaded and preview updated!')
-        } catch {
-          if (dataUrl.length > 1500000) {
-            showToast('Image is too large. Please choose a smaller JPG, PNG, or WEBP file.')
-          } else {
-            applyImageToProduct(dataUrl, 'Image uploaded!')
-          }
-        }
-        setIsUploadingProductImage(false)
-      }
-      img.onerror = () => {
-        if (dataUrl.length > 1500000) {
-          showToast('Unsupported or oversized image format. Please upload a JPG, PNG, or WEBP.')
-        } else {
-          applyImageToProduct(dataUrl, 'Image uploaded!')
-        }
-        setIsUploadingProductImage(false)
-      }
-      img.src = dataUrl
-    }
-    reader.onerror = () => {
+    try {
+      const optimized = await compressImageFile(file)
+      setEditingProduct((prev) => (prev ? {
+        ...prev,
+        cardImage: optimized,
+        image: optimized,
+        card_image: optimized,
+        bottle: optimized,
+        image_url: optimized,
+        poster: optimized,
+      } : prev))
+      showToast('Image uploaded and preview updated!')
+    } catch (err) {
+      showToast(err.message || 'Failed to upload image.')
+    } finally {
       setIsUploadingProductImage(false)
-      showToast('Failed to read image file.')
     }
-    reader.readAsDataURL(file)
   }
 
   const handleDownloadProductImage = async (imageUrl, prodName = 'thenee-product') => {
@@ -1429,6 +1465,182 @@ const AdminPortal = ({ onBack }) => {
     setProducts([...productService.getProducts()])
     setPodis([...productService.getPodis()])
     showToast('Catalog reset to initial authentic botanical formulas.')
+  }
+
+  const handleDuplicateProduct = (prod) => {
+    if (!prod) return
+    const clonedImg = getProductImage(prod)
+    setIsNewProduct(true)
+    setEditingProduct({
+      ...prod,
+      id: `custom-prod-${Date.now()}`,
+      name: `${prod.name} (Copy)`,
+      cardImage: clonedImg,
+      image: clonedImg,
+      card_image: clonedImg,
+      bottle: clonedImg,
+      image_url: clonedImg,
+      poster: clonedImg,
+      inStock: prod.inStock !== false,
+      stockCount: prod.stockCount || 50,
+    })
+    setIsProductModalOpen(true)
+  }
+
+  const handleOpenBulkAddModal = () => {
+    setBulkRows([createEmptyBulkRow(0), createEmptyBulkRow(1), createEmptyBulkRow(2)])
+    setShowBulkCsvInput(false)
+    setBulkCsvText('')
+    setIsBulkAddModalOpen(true)
+  }
+
+  const handleBulkRowChange = (tempId, field, value) => {
+    setBulkRows((prev) => prev.map((row) => {
+      if (row.tempId !== tempId) return row
+      const next = { ...row, [field]: value }
+      if (field === 'category') {
+        const catMeta = CATALOG_CATEGORIES.find((c) => c.value === value)
+        if (catMeta) {
+          if (!row.cardImage || row.cardImage.startsWith('/images/custom_thenee/')) {
+            next.cardImage = catMeta.defaultImg
+          }
+        }
+      }
+      return next
+    }))
+  }
+
+  const handleBulkRowImageUpload = async (tempId, file) => {
+    if (!file) return
+    try {
+      const optimized = await compressImageFile(file)
+      setBulkRows((prev) => prev.map((row) => (
+        row.tempId === tempId ? { ...row, cardImage: optimized } : row
+      )))
+      showToast('Row image uploaded!')
+    } catch (err) {
+      showToast(err.message || 'Failed to load image.')
+    }
+  }
+
+  const handleAddBulkRows = (count = 1) => {
+    setBulkRows((prev) => [
+      ...prev,
+      ...Array.from({ length: count }, (_, i) => createEmptyBulkRow(prev.length + i)),
+    ])
+  }
+
+  const handleRemoveBulkRow = (tempId) => {
+    setBulkRows((prev) => (prev.length > 1 ? prev.filter((r) => r.tempId !== tempId) : prev))
+  }
+
+  const handleImportBulkCsv = () => {
+    const lines = bulkCsvText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+    if (lines.length === 0) {
+      showToast('Please paste at least one product line.')
+      return
+    }
+    const parsed = lines
+      .filter((line, idx) => !(idx === 0 && /^name\s*,/i.test(line)))
+      .map((line, idx) => {
+        const parts = line.split(',').map((p) => p.trim())
+        const name = parts[0] || ''
+        const rawCat = (parts[1] || 'tea').toLowerCase()
+        const matchedCat = CATALOG_CATEGORIES.find((c) => c.value === rawCat || c.label.toLowerCase().includes(rawCat))
+        const cat = matchedCat ? matchedCat.value : 'tea'
+        const catMeta = CATALOG_CATEGORIES.find((c) => c.value === cat) || CATALOG_CATEGORIES[0]
+        const price = Number(parts[2]) > 0 ? Number(parts[2]) : catMeta.defaultPrice
+        const originalPrice = Number(parts[3]) > 0 ? Number(parts[3]) : Math.round(price * 1.25)
+        const volume = parts[4] || '100g Pouch'
+        const tagline = parts[5] || ''
+        const cardImage = parts[6] || catMeta.defaultImg
+        return {
+          ...createEmptyBulkRow(idx),
+          name,
+          category: cat,
+          price,
+          originalPrice,
+          volume,
+          tagline,
+          cardImage,
+        }
+      })
+      .filter((r) => r.name.length > 0)
+
+    if (parsed.length === 0) {
+      showToast('No valid product names found in pasted lines.')
+      return
+    }
+    setBulkRows(parsed)
+    setShowBulkCsvInput(false)
+    showToast(`Imported ${parsed.length} products into the bulk table!`)
+  }
+
+  const handleSaveBulkProducts = async (e) => {
+    if (e && e.preventDefault) e.preventDefault()
+    if (isBulkSaving) return
+    const validRows = bulkRows.filter((r) => r.name && r.name.trim())
+    if (validRows.length === 0) {
+      showToast('Please enter at least one product name.')
+      return
+    }
+    setIsBulkSaving(true)
+    let savedCount = 0
+    let lastErr = ''
+    try {
+      for (let i = 0; i < validRows.length; i++) {
+        const r = validRows[i]
+        const catMeta = CATALOG_CATEGORIES.find((c) => c.value === r.category) || CATALOG_CATEGORIES[0]
+        const img = r.cardImage || catMeta.defaultImg
+        const cleanPrice = Number(r.price) > 0 ? Number(r.price) : catMeta.defaultPrice
+        const prod = {
+          id: `custom-prod-${Date.now()}-${i}`,
+          name: r.name.trim(),
+          category: r.category || 'tea',
+          categoryLabel: catMeta.label,
+          price: cleanPrice,
+          originalPrice: Number(r.originalPrice) > 0 ? Number(r.originalPrice) : null,
+          volume: (r.volume || '100g Pouch').trim(),
+          badge: (r.badge || 'New Harvest').trim(),
+          tagline: (r.tagline || 'Handcrafted village botanical formulation').trim(),
+          description: (r.tagline || 'Authentic 100% natural formulation crafted in Kadayam.').trim(),
+          ingredients: '100% natural shade-dried botanicals and herbs',
+          inStock: true,
+          stockCount: Number(r.stockCount) > 0 ? Number(r.stockCount) : 50,
+          cardImage: img,
+          image: img,
+          card_image: img,
+          bottle: img,
+          image_url: img,
+          poster: img,
+          keyBenefits: [
+            { title: '100% Natural', desc: 'Handcrafted according to traditional Ayurvedic principles.' },
+            { title: 'Zero Additives', desc: 'Pure village-sourced ingredients with no preservatives.' },
+          ],
+        }
+        try {
+          await productService.saveProduct(prod)
+          savedCount++
+        } catch (err) {
+          lastErr = err?.message || 'Save failed'
+        }
+      }
+      setProducts([...productService.getProducts()])
+      setPodis([...productService.getPodis()])
+      if (savedCount === validRows.length) {
+        setIsBulkAddModalOpen(false)
+        showToast(`Successfully added ${savedCount} products to live catalog!`)
+      } else if (savedCount > 0) {
+        showToast(`Added ${savedCount}/${validRows.length} products. Error: ${lastErr}`)
+      } else {
+        showToast(`Failed to save products: ${lastErr}`)
+      }
+    } finally {
+      setIsBulkSaving(false)
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -2799,6 +3011,10 @@ const AdminPortal = ({ onBack }) => {
                       <Icons.plus />
                       <span>Add New Product</span>
                     </button>
+                    <button type="button" className="admin-action-btn primary" onClick={handleOpenBulkAddModal} style={{ background: '#1e392a' }}>
+                      <Icons.upload />
+                      <span>Bulk Add Catalog</span>
+                    </button>
                     <button type="button" className="admin-action-btn secondary" onClick={handleResetCatalog} title="Reset to initial catalogue">
                       <Icons.refresh />
                       <span>Reset Defaults</span>
@@ -2836,6 +3052,10 @@ const AdminPortal = ({ onBack }) => {
                         <button type="button" className="btn-prod-edit" onClick={() => handleOpenEditProduct(prod, false)}>
                           <Icons.edit />
                           <span>Edit Product</span>
+                        </button>
+                        <button type="button" className="btn-prod-edit" onClick={() => handleDuplicateProduct(prod)} title="Duplicate this product to add a similar item quickly">
+                          <Icons.copy />
+                          <span>Duplicate</span>
                         </button>
                         <button type="button" className="btn-prod-del" onClick={() => handleDeleteProduct(prod.id, false)}>
                           <Icons.trash />
@@ -2877,6 +3097,10 @@ const AdminPortal = ({ onBack }) => {
                         <button type="button" className="btn-prod-edit" onClick={() => handleOpenEditProduct(podi, false)}>
                           <Icons.edit />
                           <span>Edit Podi</span>
+                        </button>
+                        <button type="button" className="btn-prod-edit" onClick={() => handleDuplicateProduct(podi)} title="Duplicate this podi to add a similar item quickly">
+                          <Icons.copy />
+                          <span>Duplicate</span>
                         </button>
                         <button type="button" className="btn-prod-del" onClick={() => handleDeleteProduct(podi.id, true)}>
                           <Icons.trash />
@@ -4939,12 +5163,19 @@ const AdminPortal = ({ onBack }) => {
                     <label>Category</label>
                     <select
                       value={editingProduct.category || 'tea'}
-                      onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        const catMeta = CATALOG_CATEGORIES.find((c) => c.value === val)
+                        setEditingProduct({
+                          ...editingProduct,
+                          category: val,
+                          categoryLabel: catMeta ? catMeta.label : editingProduct.categoryLabel,
+                        })
+                      }}
                     >
-                      <option value="tea">Botanical Tea</option>
-                      <option value="superfood">Superfood Powder</option>
-                      <option value="podi">Traditional Food Podi</option>
-                      <option value="combo">Traditional Podis Combo / Set</option>
+                      {CATALOG_CATEGORIES.map((cat) => (
+                        <option key={cat.value} value={cat.value}>{cat.label}</option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -5214,6 +5445,208 @@ const AdminPortal = ({ onBack }) => {
                   <button type="button" className="btn-modal-cancel" onClick={() => setIsProductModalOpen(false)} disabled={isSavingProduct}>Cancel</button>
                   <button type="submit" className="admin-action-btn primary" disabled={isUploadingProductImage || isSavingProduct}>
                     {isUploadingProductImage ? 'Processing Image...' : isSavingProduct ? 'Saving...' : 'Save Product & Sync Live'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )
+      }
+
+      {/* ==================================================================== */}
+      {/* MODAL 3B: BULK ADD CATALOG MODAL */}
+      {/* ==================================================================== */}
+      {
+        isBulkAddModalOpen && (
+          <div
+            className="admin-modal-backdrop"
+            onClick={() => !isBulkSaving && setIsBulkAddModalOpen(false)}
+            data-lenis-prevent
+          >
+            <div
+              className="admin-modal-card modal-lg"
+              style={{ maxWidth: '980px', width: '95%' }}
+              onClick={(e) => e.stopPropagation()}
+              data-lenis-prevent
+            >
+              <div className="modal-header">
+                <h3>Bulk Add Catalog Products ({bulkRows.filter((r) => r.name.trim()).length} ready)</h3>
+                <button
+                  type="button"
+                  className="btn-close-modal"
+                  onClick={() => !isBulkSaving && setIsBulkAddModalOpen(false)}
+                  aria-label="Close"
+                >
+                  <Icons.close />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveBulkProducts} className="modal-form">
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button type="button" className="admin-action-btn secondary" onClick={() => handleAddBulkRows(1)}>
+                      <Icons.plus />
+                      <span>Add 1 Row</span>
+                    </button>
+                    <button type="button" className="admin-action-btn secondary" onClick={() => handleAddBulkRows(5)}>
+                      <Icons.plus />
+                      <span>Add 5 Rows</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="admin-action-btn secondary"
+                      onClick={() => setShowBulkCsvInput((v) => !v)}
+                    >
+                      <Icons.upload />
+                      <span>{showBulkCsvInput ? 'Hide CSV Paste' : 'Quick CSV / List Paste'}</span>
+                    </button>
+                  </div>
+                  <span style={{ fontSize: '0.78rem', color: '#5b6f62' }}>
+                    Fill multiple products below and save all at once to live store.
+                  </span>
+                </div>
+
+                {showBulkCsvInput && (
+                  <div style={{ background: '#f5f8f6', border: '1px solid #d7e3dc', borderRadius: '10px', padding: '12px', marginBottom: '14px' }}>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#1e392a', marginBottom: '6px' }}>
+                      Paste lines as: Name, Category (tea/superfood/podi/mix/oil/honey/combo), Price, MRP, Volume, Tagline
+                    </label>
+                    <textarea
+                      rows={4}
+                      placeholder={'Karuppu Kavuni Kanji Mix, mix, 220, 280, 200g Pouch, Traditional black rice porridge mix\nAmla Powder, superfood, 199, 250, 100g Pouch, Vitamin C rich immunity booster'}
+                      value={bulkCsvText}
+                      onChange={(e) => setBulkCsvText(e.target.value)}
+                      style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #c5d4cb', fontSize: '0.82rem' }}
+                    />
+                    <div style={{ marginTop: '8px', display: 'flex', justifyContent: 'flex-end' }}>
+                      <button type="button" className="admin-action-btn primary" onClick={handleImportBulkCsv}>
+                        Load Lines Into Table
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ maxHeight: '52vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px', paddingRight: '4px' }}>
+                  {bulkRows.map((row, idx) => (
+                    <div
+                      key={row.tempId}
+                      style={{
+                        border: '1px solid #dce6e0',
+                        borderRadius: '10px',
+                        padding: '12px',
+                        background: '#fbfdfb',
+                        display: 'grid',
+                        gridTemplateColumns: '64px 1.4fr 1fr 90px 90px 110px 36px',
+                        gap: '8px',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <label
+                        title="Click to upload photo"
+                        style={{
+                          width: '58px',
+                          height: '58px',
+                          borderRadius: '8px',
+                          overflow: 'hidden',
+                          border: '1px dashed #9cb3a5',
+                          cursor: 'pointer',
+                          position: 'relative',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          background: '#fff',
+                        }}
+                      >
+                        <img
+                          src={row.cardImage}
+                          alt={row.name || `Item ${idx + 1}`}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                        <input
+                          type="file"
+                          accept="image/png, image/jpeg, image/webp, image/svg+xml, image/jpg"
+                          style={{ display: 'none' }}
+                          onChange={(e) => {
+                            if (e.target.files?.[0]) {
+                              handleBulkRowImageUpload(row.tempId, e.target.files[0])
+                              e.target.value = ''
+                            }
+                          }}
+                        />
+                      </label>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <input
+                          type="text"
+                          placeholder={`#${idx + 1} Product Name *`}
+                          value={row.name}
+                          onChange={(e) => handleBulkRowChange(row.tempId, 'name', e.target.value)}
+                          style={{ padding: '7px 9px', borderRadius: '6px', border: '1px solid #ccd8d2', fontSize: '0.84rem', fontWeight: 600 }}
+                        />
+                        <input
+                          type="text"
+                          placeholder="Short tagline / description"
+                          value={row.tagline}
+                          onChange={(e) => handleBulkRowChange(row.tempId, 'tagline', e.target.value)}
+                          style={{ padding: '5px 9px', borderRadius: '6px', border: '1px solid #dde6e1', fontSize: '0.78rem' }}
+                        />
+                      </div>
+
+                      <select
+                        value={row.category}
+                        onChange={(e) => handleBulkRowChange(row.tempId, 'category', e.target.value)}
+                        style={{ padding: '7px 8px', borderRadius: '6px', border: '1px solid #ccd8d2', fontSize: '0.82rem', background: '#fff' }}
+                      >
+                        {CATALOG_CATEGORIES.map((cat) => (
+                          <option key={cat.value} value={cat.value}>{cat.label}</option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="number"
+                        min="1"
+                        placeholder="Price ₹"
+                        value={row.price}
+                        onChange={(e) => handleBulkRowChange(row.tempId, 'price', Number(e.target.value))}
+                        style={{ padding: '7px 8px', borderRadius: '6px', border: '1px solid #ccd8d2', fontSize: '0.84rem' }}
+                      />
+
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="MRP ₹"
+                        value={row.originalPrice}
+                        onChange={(e) => handleBulkRowChange(row.tempId, 'originalPrice', Number(e.target.value))}
+                        style={{ padding: '7px 8px', borderRadius: '6px', border: '1px solid #ccd8d2', fontSize: '0.84rem' }}
+                      />
+
+                      <input
+                        type="text"
+                        placeholder="100g Pouch"
+                        value={row.volume}
+                        onChange={(e) => handleBulkRowChange(row.tempId, 'volume', e.target.value)}
+                        style={{ padding: '7px 8px', borderRadius: '6px', border: '1px solid #ccd8d2', fontSize: '0.82rem' }}
+                      />
+
+                      <button
+                        type="button"
+                        className="btn-prod-del"
+                        onClick={() => handleRemoveBulkRow(row.tempId)}
+                        title="Remove row"
+                        style={{ padding: '6px', justifyContent: 'center' }}
+                      >
+                        <Icons.trash />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="modal-actions-row" style={{ marginTop: '14px' }}>
+                  <button type="button" className="btn-modal-cancel" onClick={() => setIsBulkAddModalOpen(false)} disabled={isBulkSaving}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="admin-action-btn primary" disabled={isBulkSaving}>
+                    {isBulkSaving ? 'Saving All Products...' : `Save ${bulkRows.filter((r) => r.name.trim()).length} Products to Catalog`}
                   </button>
                 </div>
               </form>

@@ -8,18 +8,35 @@ import { SkeletonProductCard, ImageWithSkeleton } from './Skeleton'
 import './PagesShared.css'
 import './ProductsPage.css'
 
-const CATEGORIES = [
+const BASE_CATEGORIES = [
   { id: 'all', label: 'All Products' },
   { id: 'tea', label: 'Botanical Teas' },
   { id: 'superfood', label: 'Superfood Powders' },
   { id: 'podi', label: 'Traditional Podis' },
 ]
 
+const CATEGORY_LABELS = {
+  mix: 'Millet & Kanji Mixes',
+  oil: 'Herbal Oils & Care',
+  honey: 'Raw Honey & Sweeteners',
+  combo: 'Wellness Combos',
+}
+
 const ProductsPage = ({ onOpenAccount }) => {
   const { products: productList, podis: podisList, getProductImage } = useProducts()
   const [activeCategory, setActiveCategory] = useState('all')
   const [searchQuery, setSearchQuery] = useState('')
   const { addToCart, setSelectedProduct, openCart, storeSettings } = useCart()
+
+  const categories = [...BASE_CATEGORIES]
+  productList.forEach((p) => {
+    if (p.category && !categories.some((c) => c.id === p.category)) {
+      categories.push({
+        id: p.category,
+        label: CATEGORY_LABELS[p.category] || p.categoryLabel || p.category,
+      })
+    }
+  })
 
   // Combine products
   const allCatalog = [
@@ -75,7 +92,7 @@ const ProductsPage = ({ onOpenAccount }) => {
         {/* Search & Category Filter Strip */}
         <div className="products-controls-bar">
           <div className="products-cat-pills">
-            {CATEGORIES.map((cat) => (
+            {categories.map((cat) => (
               <button
                 key={cat.id}
                 className={`prod-filter-btn ${activeCategory === cat.id ? 'is-active' : ''}`}

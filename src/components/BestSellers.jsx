@@ -3,17 +3,34 @@ import { useProducts } from '../lib/useProducts'
 import { useCart } from '../context/CartContext'
 import './BestSellers.css'
 
-const CATEGORIES = [
+const BASE_CATEGORIES = [
   { id: 'all', label: 'All Herbal Products' },
   { id: 'tea', label: 'Botanical Teas' },
   { id: 'superfood', label: 'Superfood Powders' },
   { id: 'podi', label: 'Traditional Podis' },
 ]
 
+const CATEGORY_LABELS = {
+  mix: 'Millet & Kanji Mixes',
+  oil: 'Herbal Oils & Care',
+  honey: 'Raw Honey & Sweeteners',
+  combo: 'Wellness Combos',
+}
+
 const BestSellers = () => {
   const { products: productList, podis: podisList, getProductImage, handleImageError } = useProducts()
   const [activeCategory, setActiveCategory] = useState('all')
   const { addToCart, setSelectedProduct, openCart } = useCart()
+
+  const categories = [...BASE_CATEGORIES]
+  productList.forEach((p) => {
+    if (p.category && !categories.some((c) => c.id === p.category)) {
+      categories.push({
+        id: p.category,
+        label: CATEGORY_LABELS[p.category] || p.categoryLabel || p.category,
+      })
+    }
+  })
 
   const sectionRef = useRef(null)
   const productGridRef = useRef(null)
@@ -46,7 +63,7 @@ const BestSellers = () => {
 
         {/* Category Filters */}
         <div className="bestsellers-filters">
-          {CATEGORIES.map((cat) => (
+          {categories.map((cat) => (
             <button
               key={cat.id}
               className={`bs-filter-pill ${activeCategory === cat.id ? 'is-active' : ''}`}
