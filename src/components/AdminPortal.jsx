@@ -456,6 +456,7 @@ const AdminPortal = ({ onBack }) => {
   const [editingProduct, setEditingProduct] = useState(null)
   const [isNewProduct, setIsNewProduct] = useState(false)
   const [isUploadingProductImage, setIsUploadingProductImage] = useState(false)
+  const [isSavingProduct, setIsSavingProduct] = useState(false)
   const [isImageDragOver, setIsImageDragOver] = useState(false)
   const productImageInputRef = useRef(null)
 
@@ -655,7 +656,7 @@ const AdminPortal = ({ onBack }) => {
     }
   }, [isUserAdmin])
 
-  // Listen to CMS update broadcasts
+  // Listen to CMS & Product update broadcasts
   useEffect(() => {
     const handleCmsUpdate = () => {
       setProducts(cmsService.getProducts())
@@ -666,7 +667,11 @@ const AdminPortal = ({ onBack }) => {
       setStoreSettings(cmsService.getStoreSettings())
     }
     window.addEventListener('thenee_cms_updated', handleCmsUpdate)
-    return () => window.removeEventListener('thenee_cms_updated', handleCmsUpdate)
+    window.addEventListener('thenee_products_updated', handleCmsUpdate)
+    return () => {
+      window.removeEventListener('thenee_cms_updated', handleCmsUpdate)
+      window.removeEventListener('thenee_products_updated', handleCmsUpdate)
+    }
   }, [])
 
   // Unlock Handler
@@ -1222,7 +1227,9 @@ const AdminPortal = ({ onBack }) => {
 
   const handleProductImageUpload = (file) => {
     if (!file) return
-    if (!file.type || !file.type.startsWith('image/')) {
+    const hasImageMime = file.type && file.type.startsWith('image/')
+    const hasImageExt = /\.(png|jpe?g|webp|gif|svg|avif|bmp|jfif)$/i.test(file.name || '')
+    if (!hasImageMime && !hasImageExt) {
       showToast('Please select a valid image file (PNG, JPG, WEBP, or SVG).')
       return
     }
@@ -1230,75 +1237,75 @@ const AdminPortal = ({ onBack }) => {
     const reader = new FileReader()
     reader.onload = (e) => {
       const dataUrl = e.target?.result
-      if (!dataUrl) {
+      if (!dataUrl || typeof dataUrl !== 'string') {
         setIsUploadingProductImage(false)
+        showToast('Failed to read image file.')
         return
       }
+      const applyImageToProduct = (imgSrc, toastText) => {
+        setEditingProduct((prev) => (prev ? {
+          ...prev,
+          cardImage: imgSrc,
+          image: imgSrc,
+          card_image: imgSrc,
+          bottle: imgSrc,
+          image_url: imgSrc,
+          poster: imgSrc,
+        } : prev))
+        showToast(toastText)
+      }
+
       const img = new Image()
       img.onload = () => {
-        // High quality web compression - max dimension 500px, WebP/JPEG 0.80
-        const maxDim = 500
-        let { width, height } = img
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width)
-            width = maxDim
-          } else {
-            width = Math.round((width * maxDim) / height)
-            height = maxDim
+        const encodeAt = (maxDim, quality) => {
+          let { width, height } = img
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width)
+              width = maxDim
+            } else {
+              width = Math.round((width * maxDim) / height)
+              height = maxDim
+            }
           }
-        }
-        try {
           const canvas = document.createElement('canvas')
           canvas.width = Math.max(1, width)
           canvas.height = Math.max(1, height)
           const ctx = canvas.getContext('2d')
-          ctx.drawImage(img, 0, 0, width, height)
-          let optimized = ''
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+          let out = ''
           try {
-            optimized = canvas.toDataURL('image/webp', 0.80)
-            if (!optimized || !optimized.startsWith('data:image/webp')) {
-              optimized = canvas.toDataURL('image/jpeg', 0.80)
+            out = canvas.toDataURL('image/webp', quality)
+            if (!out || !out.startsWith('data:image/webp')) {
+              out = canvas.toDataURL('image/jpeg', quality)
             }
           } catch {
-            optimized = canvas.toDataURL('image/jpeg', 0.80)
+            out = canvas.toDataURL('image/jpeg', quality)
           }
-          setEditingProduct((prev) => ({
-            ...prev,
-            cardImage: optimized,
-            image: optimized,
-            card_image: optimized,
-            bottle: optimized,
-            image_url: optimized,
-            poster: optimized,
-          }))
-          showToast('Image uploaded and preview updated!')
+          return out
+        }
+
+        try {
+          let optimized = encodeAt(600, 0.82)
+          if (optimized.length > 350000) optimized = encodeAt(480, 0.70)
+          if (optimized.length > 450000) optimized = encodeAt(360, 0.58)
+          applyImageToProduct(optimized, 'Image uploaded and preview updated!')
         } catch {
-          setEditingProduct((prev) => ({
-            ...prev,
-            cardImage: dataUrl,
-            image: dataUrl,
-            card_image: dataUrl,
-            bottle: dataUrl,
-            image_url: dataUrl,
-            poster: dataUrl,
-          }))
-          showToast('Image uploaded!')
+          if (dataUrl.length > 1500000) {
+            showToast('Image is too large. Please choose a smaller JPG, PNG, or WEBP file.')
+          } else {
+            applyImageToProduct(dataUrl, 'Image uploaded!')
+          }
         }
         setIsUploadingProductImage(false)
       }
       img.onerror = () => {
-        setEditingProduct((prev) => ({
-          ...prev,
-          cardImage: dataUrl,
-          image: dataUrl,
-          card_image: dataUrl,
-          bottle: dataUrl,
-          image_url: dataUrl,
-          poster: dataUrl,
-        }))
+        if (dataUrl.length > 1500000) {
+          showToast('Unsupported or oversized image format. Please upload a JPG, PNG, or WEBP.')
+        } else {
+          applyImageToProduct(dataUrl, 'Image uploaded!')
+        }
         setIsUploadingProductImage(false)
-        showToast('Image uploaded!')
       }
       img.src = dataUrl
     }
@@ -1367,10 +1374,16 @@ const AdminPortal = ({ onBack }) => {
 
   const handleSaveProduct = async (e) => {
     if (e && e.preventDefault) e.preventDefault()
+    if (isSavingProduct) return
+    if (isUploadingProductImage) {
+      showToast('Please wait a moment for the image to finish processing.')
+      return
+    }
     if (!editingProduct || !editingProduct.name || !editingProduct.name.trim()) {
       showToast('Please enter a product name.')
       return
     }
+    setIsSavingProduct(true)
     try {
       const activeImg = editingProduct.cardImage || editingProduct.image || editingProduct.bottle || editingProduct.image_url || ''
       const isPodi = editingProduct.category === 'podi' || (editingProduct.id && editingProduct.id.includes('podi'))
@@ -1397,6 +1410,8 @@ const AdminPortal = ({ onBack }) => {
     } catch (err) {
       console.error('Save product error:', err)
       showToast('Error saving product: ' + (err.message || 'Please check input fields'))
+    } finally {
+      setIsSavingProduct(false)
     }
   }
 
@@ -2801,7 +2816,7 @@ const AdminPortal = ({ onBack }) => {
                   {products.map((prod) => (
                     <div key={prod.id} className="admin-product-card">
                       <div className="prod-card-top">
-                        <img src={prod.cardImage || prod.image} alt={prod.name} className="prod-thumb" />
+                        <img src={getProductImage(prod)} alt={prod.name} className="prod-thumb" />
                         <div className="prod-meta">
                           <span className="prod-badge-tag">{prod.badge || 'Botanical'}</span>
                           <h4 className="prod-name">{prod.name}</h4>
@@ -2841,7 +2856,7 @@ const AdminPortal = ({ onBack }) => {
                   {podis.map((podi) => (
                     <div key={podi.id} className="admin-product-card">
                       <div className="prod-card-top">
-                        <img src={podi.cardImage || podi.image} alt={podi.name} className="prod-thumb" />
+                        <img src={getProductImage(podi)} alt={podi.name} className="prod-thumb" />
                         <div className="prod-meta">
                           <span className="prod-badge-tag">{podi.badge || 'Stone-Ground'}</span>
                           <h4 className="prod-name">{podi.name}</h4>
@@ -5196,8 +5211,10 @@ const AdminPortal = ({ onBack }) => {
                 </div>
 
                 <div className="modal-actions-row">
-                  <button type="button" className="btn-modal-cancel" onClick={() => setIsProductModalOpen(false)}>Cancel</button>
-                  <button type="submit" className="admin-action-btn primary" onClick={handleSaveProduct}>Save Product & Sync Live</button>
+                  <button type="button" className="btn-modal-cancel" onClick={() => setIsProductModalOpen(false)} disabled={isSavingProduct}>Cancel</button>
+                  <button type="submit" className="admin-action-btn primary" disabled={isUploadingProductImage || isSavingProduct}>
+                    {isUploadingProductImage ? 'Processing Image...' : isSavingProduct ? 'Saving...' : 'Save Product & Sync Live'}
+                  </button>
                 </div>
               </form>
             </div>

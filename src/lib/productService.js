@@ -265,6 +265,45 @@ const STORAGE_KEYS = {
   PODIS: 'thenee_podis_master',
 }
 
+// Strip redundant duplicate image fields before persisting to localStorage
+// to prevent QuotaExceededError when storing base64 product photos (cuts size ~6x).
+const compactProductsForStorage = (items) => {
+  if (!Array.isArray(items)) return []
+  return items.map((item) => {
+    const primaryImg = item.cardImage || item.image || item.card_image || item.image_url || ''
+    const compact = { ...item, cardImage: primaryImg }
+    if (compact.image === primaryImg) delete compact.image
+    if (compact.card_image === primaryImg) delete compact.card_image
+    if (compact.image_url === primaryImg) delete compact.image_url
+    if (compact.poster === primaryImg) delete compact.poster
+    if (compact.bottle === primaryImg) delete compact.bottle
+    return compact
+  })
+}
+
+const safeWriteProductsToStorage = (storageKey, items) => {
+  if (typeof window === 'undefined') return
+  const payload = JSON.stringify(compactProductsForStorage(items))
+  try {
+    localStorage.setItem(storageKey, payload)
+  } catch (err) {
+    // Reclaim space from legacy/telemetry caches and retry once
+    try {
+      localStorage.removeItem('thenee_cms_products')
+      localStorage.removeItem('thenee_cms_podis')
+      localStorage.removeItem('thenee_analytics_events')
+      localStorage.setItem(storageKey, payload)
+    } catch {
+      // Remove stale cached catalog so reload fetches fresh data from Supabase
+      // instead of serving an outdated photo from localStorage.
+      try {
+        localStorage.removeItem(storageKey)
+      } catch { }
+      console.warn('ProductService localStorage quota exceeded; cleared stale cache:', err?.message || err)
+    }
+  }
+}
+
 export const handleImageError = (e, fallbackSrc) => {
   const target = e?.currentTarget || e?.target
   if (!target) return
@@ -488,20 +527,12 @@ export const productService = {
 
         if (mainProds.length > 0) {
           memoryProducts = mainProds
-          if (typeof window !== 'undefined') {
-            try {
-              localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(mainProds))
-            } catch { }
-          }
+          safeWriteProductsToStorage(STORAGE_KEYS.PRODUCTS, mainProds)
         }
 
         if (podiProds.length > 0) {
           memoryPodis = podiProds
-          if (typeof window !== 'undefined') {
-            try {
-              localStorage.setItem(STORAGE_KEYS.PODIS, JSON.stringify(podiProds))
-            } catch { }
-          }
+          safeWriteProductsToStorage(STORAGE_KEYS.PODIS, podiProds)
         }
 
         this.notifyUpdate()
@@ -550,11 +581,7 @@ export const productService = {
         list.push(formattedProduct)
       }
       memoryPodis = sanitizeProductList(list, true)
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(STORAGE_KEYS.PODIS, JSON.stringify(memoryPodis))
-        } catch { }
-      }
+      safeWriteProductsToStorage(STORAGE_KEYS.PODIS, memoryPodis)
     } else {
       const list = [...this.getProducts()]
       const idx = list.findIndex((p) => p.id === formattedProduct.id)
@@ -564,69 +591,69 @@ export const productService = {
         list.push(formattedProduct)
       }
       memoryProducts = sanitizeProductList(list, false)
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(memoryProducts))
-        } catch { }
-      }
+      safeWriteProductsToStorage(STORAGE_KEYS.PRODUCTS, memoryProducts)
     }
 
     this.notifyUpdate()
 
-    // 2. Persist to Supabase Database
+    // 2. Persist to Supabase Database (surface errors instead of silently ignoring them)
     if (isSupabaseConfigured && supabase) {
-      try {
-        const dbRow = {
-          id: formattedProduct.id,
-          name: formattedProduct.name,
-          tag: formattedProduct.tag || formattedProduct.name,
-          category: formattedProduct.category || (isPodi ? 'podi' : 'tea'),
-          category_label: formattedProduct.categoryLabel || (isPodi ? 'Traditional Food Podi' : 'Botanical Teas'),
-          price: formattedProduct.price,
-          original_price: formattedProduct.originalPrice,
-          volume: formattedProduct.volume || (isPodi ? '100g Pouch' : '100g Pouch & Jar'),
-          badge: formattedProduct.badge || '',
-          tagline: formattedProduct.tagline || '',
-          description: formattedProduct.description || '',
-          ingredients: formattedProduct.ingredients || '',
-          image: activeImg,
-          card_image: activeImg,
-          bottle: formattedProduct.bottle || activeImg,
-          poster: formattedProduct.poster || activeImg,
-          in_stock: formattedProduct.inStock,
-          stock_count: formattedProduct.stockCount,
-          key_benefits: Array.isArray(formattedProduct.keyBenefits) ? formattedProduct.keyBenefits : [],
-          how_to_use: Array.isArray(formattedProduct.howToUse) ? formattedProduct.howToUse : [],
-          rating: Number(formattedProduct.rating) || 5.0,
-          reviews: Number(formattedProduct.reviews) || 0,
-          updated_at: new Date().toISOString(),
-        }
-
-        let savedViaApi = false
-        if (typeof window !== 'undefined') {
-          try {
-            const res = await fetch('/api/admin', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'save-product', product: dbRow }),
-            })
-            if (res.ok) {
-              const json = await res.json()
-              if (json.success) savedViaApi = true
-            }
-          } catch { }
-        }
-
-        if (!savedViaApi) {
-          const { error } = await supabase.from('products').upsert(dbRow, { onConflict: 'id' })
-          if (error) {
-            throw new Error(error.message || 'Database save failed')
-          }
-        }
-        console.log(`Product "${formattedProduct.name}" successfully committed to cloud database!`)
-      } catch (err) {
-        console.warn('Supabase saveProduct error:', err)
+      const dbRow = {
+        id: formattedProduct.id,
+        name: formattedProduct.name,
+        tag: formattedProduct.tag || formattedProduct.name,
+        category: formattedProduct.category || (isPodi ? 'podi' : 'tea'),
+        category_label: formattedProduct.categoryLabel || (isPodi ? 'Traditional Food Podi' : 'Botanical Teas'),
+        price: formattedProduct.price,
+        original_price: formattedProduct.originalPrice,
+        volume: formattedProduct.volume || (isPodi ? '100g Pouch' : '100g Pouch & Jar'),
+        badge: formattedProduct.badge || '',
+        tagline: formattedProduct.tagline || '',
+        description: formattedProduct.description || '',
+        ingredients: formattedProduct.ingredients || '',
+        image: activeImg,
+        card_image: activeImg,
+        bottle: formattedProduct.bottle || activeImg,
+        poster: formattedProduct.poster || activeImg,
+        in_stock: formattedProduct.inStock,
+        stock_count: formattedProduct.stockCount,
+        key_benefits: Array.isArray(formattedProduct.keyBenefits) ? formattedProduct.keyBenefits : [],
+        how_to_use: Array.isArray(formattedProduct.howToUse) ? formattedProduct.howToUse : [],
+        rating: Number(formattedProduct.rating) || 5.0,
+        reviews: Number(formattedProduct.reviews) || 0,
+        updated_at: new Date().toISOString(),
       }
+
+      let savedViaApi = false
+      let apiErrorMsg = ''
+      if (typeof window !== 'undefined') {
+        try {
+          const res = await fetch('/api/admin', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'save-product', product: dbRow }),
+          })
+          const contentType = res.headers.get('content-type') || ''
+          if (res.ok && contentType.includes('application/json')) {
+            const json = await res.json()
+            if (json.success) {
+              savedViaApi = true
+            } else if (json.error) {
+              apiErrorMsg = json.error
+            }
+          } else if (res.status === 413) {
+            apiErrorMsg = 'Image is too large for server upload. Please choose a smaller image.'
+          }
+        } catch { }
+      }
+
+      if (!savedViaApi) {
+        const { error } = await supabase.from('products').upsert(dbRow, { onConflict: 'id' })
+        if (error) {
+          throw new Error(error.message || apiErrorMsg || 'Database save failed')
+        }
+      }
+      console.log(`Product "${formattedProduct.name}" successfully committed to cloud database!`)
     }
 
     return formattedProduct
@@ -640,12 +667,8 @@ export const productService = {
     memoryProducts = this.getProducts().filter((p) => p.id !== productId)
     memoryPodis = this.getPodis().filter((p) => p.id !== productId)
 
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(memoryProducts))
-        localStorage.setItem(STORAGE_KEYS.PODIS, JSON.stringify(memoryPodis))
-      } catch { }
-    }
+    safeWriteProductsToStorage(STORAGE_KEYS.PRODUCTS, memoryProducts)
+    safeWriteProductsToStorage(STORAGE_KEYS.PODIS, memoryPodis)
 
     this.notifyUpdate()
 
