@@ -2,14 +2,19 @@ import { useState, useEffect, useRef } from 'react'
 import { useCart } from '../context/CartContext'
 import { brandInfo } from '../data/products'
 import { ImageWithSkeleton } from './Skeleton'
-import { getProductImage } from '../lib/productService'
+import { getProductImage, getProductImages } from '../lib/productService'
 import './ProductModal.css'
 
 const ProductModal = () => {
   const { selectedProduct, setSelectedProduct, addToCart, storeSettings } = useCart()
   const [qty, setQty] = useState(1)
+  const [activeImageIndex, setActiveImageIndex] = useState(0)
   const scrollRef = useRef(null)
   const touchStartY = useRef(0)
+
+  useEffect(() => {
+    setActiveImageIndex(0)
+  }, [selectedProduct?.id])
 
   useEffect(() => {
     if (selectedProduct) {
@@ -99,6 +104,10 @@ const ProductModal = () => {
       )
     : 0
 
+  const productImages = getProductImages(selectedProduct)
+  const safeImageIndex = activeImageIndex < productImages.length ? activeImageIndex : 0
+  const activeImageSrc = productImages[safeImageIndex] || getProductImage(selectedProduct)
+
   return (
     <div className="pmodal-backdrop" onClick={handleClose}>
       <div
@@ -117,13 +126,48 @@ const ProductModal = () => {
           >
             <span className="pmodal-badge-clean">100% Organic & Chemical-Free</span>
             <div className="pmodal-media-bg">
+              {productImages.length > 1 && (
+                <button
+                  type="button"
+                  className="pmodal-gallery-nav prev"
+                  onClick={() => setActiveImageIndex((safeImageIndex - 1 + productImages.length) % productImages.length)}
+                  aria-label="Previous product photo"
+                >
+                  ‹
+                </button>
+              )}
               <ImageWithSkeleton
-                src={getProductImage(selectedProduct)}
-                alt={selectedProduct.name}
+                src={activeImageSrc}
+                alt={`${selectedProduct.name} photo ${safeImageIndex + 1}`}
                 className="pmodal-img"
                 skeletonBorderRadius="12px"
               />
+              {productImages.length > 1 && (
+                <button
+                  type="button"
+                  className="pmodal-gallery-nav next"
+                  onClick={() => setActiveImageIndex((safeImageIndex + 1) % productImages.length)}
+                  aria-label="Next product photo"
+                >
+                  ›
+                </button>
+              )}
             </div>
+            {productImages.length > 1 && (
+              <div className="pmodal-thumbs-row" aria-label="Product photo thumbnails">
+                {productImages.map((imgUrl, idx) => (
+                  <button
+                    key={`${idx}-${imgUrl.slice(0, 24)}`}
+                    type="button"
+                    className={`pmodal-thumb-btn ${idx === safeImageIndex ? 'is-active' : ''}`}
+                    onClick={() => setActiveImageIndex(idx)}
+                    aria-label={`View photo ${idx + 1}`}
+                  >
+                    <img src={imgUrl} alt={`${selectedProduct.name} ${idx + 1}`} />
+                  </button>
+                ))}
+              </div>
+            )}
             <span className="pmodal-badge-fssai">FSSAI Certified: {storeSettings?.fssai || brandInfo.fssai}</span>
           </div>
 

@@ -242,10 +242,13 @@ create table if not exists public.products (
   in_stock boolean default true,
   stock_count integer default 50,
   card_image text,
+  images jsonb default '[]'::jsonb,
   key_benefits jsonb default '[]'::jsonb,
   created_at timestamp with time zone default timezone('utc'::text, now()) not null,
   updated_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
+
+alter table public.products add column if not exists images jsonb default '[]'::jsonb;
 
 alter table public.products enable row level security;
 

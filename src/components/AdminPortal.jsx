@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { cmsService } from '../lib/cmsService'
-import { productService, getProductImage, getProductBottle } from '../lib/productService'
+import { productService, getProductImage, getProductBottle, getProductImages, MAX_PRODUCT_IMAGES, normalizeProductImages } from '../lib/productService'
 import { adminService, profileService, mediaService, resolveSignupProvider, databaseService, purgeLegacyDemoOrders, isRealAwb, isSupabaseConfigured, supabase, registerDeletedOrder } from '../lib/supabase'
 import { getNumericUserId } from '../lib/userIdHelper'
 import {
@@ -554,6 +554,7 @@ const AdminPortal = ({ onBack }) => {
   const [editingProduct, setEditingProduct] = useState(null)
   const [isNewProduct, setIsNewProduct] = useState(false)
   const [isUploadingProductImage, setIsUploadingProductImage] = useState(false)
+  const [newGalleryUrl, setNewGalleryUrl] = useState('')
   const [isSavingProduct, setIsSavingProduct] = useState(false)
   const [isImageDragOver, setIsImageDragOver] = useState(false)
   const productImageInputRef = useRef(null)
@@ -1319,37 +1320,109 @@ const AdminPortal = ({ onBack }) => {
         inStock: true,
         stockCount: 50,
         cardImage: '/images/custom_thenee/herbal-tea-product.jpg',
+        images: ['/images/custom_thenee/herbal-tea-product.jpg'],
         keyBenefits: [
           { title: 'Natural Healing', desc: 'Handcrafted according to traditional Ayurvedic principles.' },
           { title: 'Pure Botanicals', desc: '100% natural herbs with zero artificial additives.' },
         ],
       })
     } else {
-      setEditingProduct({ ...prod, inStock: prod.inStock !== false, stockCount: prod.stockCount || 45 })
+      const initialImages = getProductImages(prod)
+      setEditingProduct({
+        ...prod,
+        images: initialImages,
+        inStock: prod.inStock !== false,
+        stockCount: prod.stockCount || 45,
+      })
     }
+    setNewGalleryUrl('')
     setIsProductModalOpen(true)
   }
 
-  const handleProductImageUpload = async (file) => {
-    if (!file) return
+  const syncEditingProductImages = (nextImages) => {
+    const cleaned = nextImages.slice(0, MAX_PRODUCT_IMAGES)
+    const primary = cleaned[0] || ''
+    setEditingProduct((prev) => (prev ? {
+      ...prev,
+      images: cleaned,
+      cardImage: primary,
+      image: primary,
+      card_image: primary,
+      bottle: primary,
+      image_url: primary,
+      poster: primary,
+    } : prev))
+  }
+
+  const handleProductImageUpload = async (fileOrFiles) => {
+    if (!fileOrFiles) return
+    const fileList = fileOrFiles instanceof FileList || Array.isArray(fileOrFiles)
+      ? Array.from(fileOrFiles)
+      : [fileOrFiles]
+    if (fileList.length === 0) return
+
+    const existing = normalizeProductImages(editingProduct)
+    const remainingSlots = MAX_PRODUCT_IMAGES - existing.length
+    if (remainingSlots <= 0) {
+      showToast(`Maximum ${MAX_PRODUCT_IMAGES} product photos allowed. Remove one to add more.`)
+      return
+    }
+
+    const filesToProcess = fileList.slice(0, remainingSlots)
     setIsUploadingProductImage(true)
     try {
-      const optimized = await compressImageFile(file)
-      setEditingProduct((prev) => (prev ? {
-        ...prev,
-        cardImage: optimized,
-        image: optimized,
-        card_image: optimized,
-        bottle: optimized,
-        image_url: optimized,
-        poster: optimized,
-      } : prev))
-      showToast('Image uploaded and preview updated!')
+      const uploaded = []
+      for (const file of filesToProcess) {
+        const optimized = await compressImageFile(file)
+        if (optimized) uploaded.push(optimized)
+      }
+      if (uploaded.length > 0) {
+        const merged = normalizeProductImages({ images: [...existing, ...uploaded] })
+        syncEditingProductImages(merged)
+        const skippedNote = fileList.length > remainingSlots
+          ? ` (limit ${MAX_PRODUCT_IMAGES} photos reached)`
+          : ''
+        showToast(`${uploaded.length} photo${uploaded.length > 1 ? 's' : ''} added! (${merged.length}/${MAX_PRODUCT_IMAGES})${skippedNote}`)
+      }
     } catch (err) {
       showToast(err.message || 'Failed to upload image.')
     } finally {
       setIsUploadingProductImage(false)
     }
+  }
+
+  const handleAddGalleryImageUrl = () => {
+    const trimmed = newGalleryUrl.trim()
+    if (!trimmed) return
+    const existing = normalizeProductImages(editingProduct)
+    if (existing.length >= MAX_PRODUCT_IMAGES) {
+      showToast(`Maximum ${MAX_PRODUCT_IMAGES} product photos allowed.`)
+      return
+    }
+    if (existing.includes(trimmed)) {
+      showToast('This photo URL is already added.')
+      return
+    }
+    const merged = [...existing, trimmed]
+    syncEditingProductImages(merged)
+    setNewGalleryUrl('')
+    showToast(`Photo added (${merged.length}/${MAX_PRODUCT_IMAGES}).`)
+  }
+
+  const handleSetPrimaryProductImage = (index) => {
+    const existing = normalizeProductImages(editingProduct)
+    if (index <= 0 || index >= existing.length) return
+    const chosen = existing[index]
+    const reordered = [chosen, ...existing.filter((_, i) => i !== index)]
+    syncEditingProductImages(reordered)
+    showToast('Primary product photo updated!')
+  }
+
+  const handleRemoveProductImageAt = (index) => {
+    const existing = normalizeProductImages(editingProduct)
+    const next = existing.filter((_, i) => i !== index)
+    syncEditingProductImages(next)
+    showToast(`Photo removed (${next.length}/${MAX_PRODUCT_IMAGES}).`)
   }
 
   const handleDownloadProductImage = async (imageUrl, prodName = 'thenee-product') => {
@@ -1395,9 +1468,10 @@ const AdminPortal = ({ onBack }) => {
   }
 
   const handleDeleteProductImage = () => {
-    if (!window.confirm('Are you sure you want to remove this product image?')) return
+    if (!window.confirm('Are you sure you want to remove all product photos?')) return
     setEditingProduct((prev) => ({
       ...prev,
+      images: [],
       cardImage: '',
       image: '',
       card_image: '',
@@ -1405,7 +1479,7 @@ const AdminPortal = ({ onBack }) => {
       image_url: '',
       poster: '',
     }))
-    showToast('Product image removed.')
+    showToast('All product photos removed.')
   }
 
   const handleSaveProduct = async (e) => {
@@ -1421,7 +1495,8 @@ const AdminPortal = ({ onBack }) => {
     }
     setIsSavingProduct(true)
     try {
-      const activeImg = editingProduct.cardImage || editingProduct.image || editingProduct.bottle || editingProduct.image_url || ''
+      const galleryImages = normalizeProductImages(editingProduct)
+      const activeImg = galleryImages[0] || editingProduct.cardImage || editingProduct.image || editingProduct.bottle || editingProduct.image_url || ''
       const isPodi = editingProduct.category === 'podi' || (editingProduct.id && editingProduct.id.includes('podi'))
       const cleanPrice = Number(editingProduct.price) > 0 ? Number(editingProduct.price) : (isPodi ? 180 : 299)
 
@@ -1429,6 +1504,7 @@ const AdminPortal = ({ onBack }) => {
         ...editingProduct,
         name: editingProduct.name.trim(),
         price: cleanPrice,
+        images: galleryImages.length > 0 ? galleryImages : (activeImg ? [activeImg] : []),
         cardImage: activeImg,
         image: activeImg,
         card_image: activeImg,
@@ -5246,31 +5322,32 @@ const AdminPortal = ({ onBack }) => {
                   </div>
                 </div>
 
-                {/* Interactive Image Manager (Upload, Edit, Download, Delete) */}
+                {/* Interactive Multi-Photo Image Manager (Up to 10 Photos) */}
                 {(() => {
-                  const currentProductImg = editingProduct.cardImage || editingProduct.image || editingProduct.bottle || editingProduct.image_url || ''
+                  const galleryImages = normalizeProductImages(editingProduct)
+                  const currentProductImg = galleryImages[0] || ''
+                  const canAddMore = galleryImages.length < MAX_PRODUCT_IMAGES
                   return (
                     <div className="admin-input-group prod-image-manager-group">
                       <div className="prod-image-header-row">
                         <label className="prod-image-main-label">
-                          Product Image & Visual Packaging
-                          <span className="prod-image-sub-label">Stored in Database & live synced across the main website</span>
+                          Product Photos &amp; Gallery (Up to {MAX_PRODUCT_IMAGES} Photos)
+                          <span className="prod-image-sub-label">First photo is the main storefront card image. Stored in Database &amp; live synced.</span>
                         </label>
-                        {currentProductImg && (
-                          <span className="prod-image-status-pill">
-                            <span className="pill-pulse-dot" /> Live Storefront Image
-                          </span>
-                        )}
+                        <span className="prod-image-status-pill">
+                          <span className="pill-pulse-dot" /> {galleryImages.length} / {MAX_PRODUCT_IMAGES} Photos
+                        </span>
                       </div>
 
                       <input
                         type="file"
                         ref={productImageInputRef}
                         accept="image/png, image/jpeg, image/webp, image/svg+xml, image/jpg"
+                        multiple
                         style={{ display: 'none' }}
                         onChange={(e) => {
-                          if (e.target.files && e.target.files[0]) {
-                            handleProductImageUpload(e.target.files[0])
+                          if (e.target.files && e.target.files.length > 0) {
+                            handleProductImageUpload(e.target.files)
                             e.target.value = ''
                           }
                         }}
@@ -5278,7 +5355,7 @@ const AdminPortal = ({ onBack }) => {
 
                       {currentProductImg ? (
                         <div className="prod-image-active-card">
-                          <div className="prod-image-thumb-col" onClick={() => window.open(currentProductImg, '_blank')} title="Click to view full resolution image">
+                          <div className="prod-image-thumb-col" onClick={() => window.open(currentProductImg, '_blank')} title="Click to view full resolution primary image">
                             <img
                               src={currentProductImg}
                               alt={editingProduct.name || 'Product'}
@@ -5291,9 +5368,9 @@ const AdminPortal = ({ onBack }) => {
 
                           <div className="prod-image-details-col">
                             <div className="prod-image-meta-info">
-                              <h4 className="prod-image-name">{editingProduct.name || 'Herbal Product'} Primary Packaging</h4>
+                              <h4 className="prod-image-name">{editingProduct.name || 'Herbal Product'} Primary Photo</h4>
                               <p className="prod-image-meta-desc">
-                                Live catalog image. Click &quot;Upload New Photo&quot; to upload a new file, or edit the direct image link below.
+                                {galleryImages.length} of {MAX_PRODUCT_IMAGES} photos added. Click &quot;Add Photos&quot; to upload more, or click any thumbnail below to set as Primary.
                               </p>
                             </div>
 
@@ -5302,31 +5379,31 @@ const AdminPortal = ({ onBack }) => {
                                 type="button"
                                 className="btn-prod-img-action edit"
                                 onClick={() => productImageInputRef.current?.click()}
-                                disabled={isUploadingProductImage}
-                                title="Upload a new photo to replace this image"
+                                disabled={isUploadingProductImage || !canAddMore}
+                                title={canAddMore ? 'Upload one or more product photos' : `Maximum ${MAX_PRODUCT_IMAGES} photos reached`}
                               >
-                                <Icons.edit width="14" height="14" />
-                                <span>{isUploadingProductImage ? 'Uploading...' : 'Upload New Photo'}</span>
+                                <Icons.plus width="14" height="14" />
+                                <span>{isUploadingProductImage ? 'Uploading...' : canAddMore ? 'Add Photos' : 'Max 10 Reached'}</span>
                               </button>
 
                               <button
                                 type="button"
                                 className="btn-prod-img-action download"
                                 onClick={() => handleDownloadProductImage(currentProductImg, editingProduct.name)}
-                                title="Download this product image to your computer"
+                                title="Download primary product image"
                               >
                                 <Icons.download width="14" height="14" />
-                                <span>Download Image</span>
+                                <span>Download</span>
                               </button>
 
                               <button
                                 type="button"
                                 className="btn-prod-img-action delete"
                                 onClick={handleDeleteProductImage}
-                                title="Delete this image from product"
+                                title="Remove all photos from product"
                               >
                                 <Icons.trash width="14" height="14" />
-                                <span>Delete Image</span>
+                                <span>Clear All</span>
                               </button>
                             </div>
                           </div>
@@ -5342,8 +5419,8 @@ const AdminPortal = ({ onBack }) => {
                           onDrop={(e) => {
                             e.preventDefault()
                             setIsImageDragOver(false)
-                            if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-                              handleProductImageUpload(e.dataTransfer.files[0])
+                            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                              handleProductImageUpload(e.dataTransfer.files)
                             }
                           }}
                           onClick={() => productImageInputRef.current?.click()}
@@ -5357,10 +5434,10 @@ const AdminPortal = ({ onBack }) => {
                           </div>
                           <div className="dropzone-text-wrap">
                             <p className="dropzone-prompt">
-                              <strong>Click to upload product image</strong> or drag and drop file here
+                              <strong>Click to upload product photos (up to {MAX_PRODUCT_IMAGES})</strong> or drag and drop files here
                             </p>
                             <span className="dropzone-hint">
-                              PNG, JPG, WEBP, or SVG • Stored in Database & synced live across storefront
+                              PNG, JPG, WEBP, or SVG • Select multiple photos at once
                             </span>
                           </div>
                           <button
@@ -5369,44 +5446,109 @@ const AdminPortal = ({ onBack }) => {
                             disabled={isUploadingProductImage}
                           >
                             <Icons.download style={{ transform: 'rotate(180deg)' }} width="13" height="13" />
-                            <span>{isUploadingProductImage ? 'Processing...' : 'Upload Image File'}</span>
+                            <span>{isUploadingProductImage ? 'Processing...' : 'Upload Image Files'}</span>
                           </button>
                         </div>
                       )}
 
-                      {/* Direct image path or URL input */}
+                      {/* Up to 10-Photo Thumbnail Grid */}
+                      {galleryImages.length > 0 && (
+                        <div
+                          className={`prod-gallery-grid ${isImageDragOver ? 'is-dragover' : ''}`}
+                          onDragOver={(e) => {
+                            e.preventDefault()
+                            setIsImageDragOver(true)
+                          }}
+                          onDragLeave={() => setIsImageDragOver(false)}
+                          onDrop={(e) => {
+                            e.preventDefault()
+                            setIsImageDragOver(false)
+                            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                              handleProductImageUpload(e.dataTransfer.files)
+                            }
+                          }}
+                        >
+                          {galleryImages.map((imgUrl, idx) => (
+                            <div key={`${idx}-${imgUrl.slice(0, 32)}`} className={`prod-gallery-item ${idx === 0 ? 'is-primary' : ''}`}>
+                              <img src={imgUrl} alt={`Product photo ${idx + 1}`} className="prod-gallery-thumb" />
+                              {idx === 0 ? (
+                                <span className="prod-gallery-badge primary">Primary</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="prod-gallery-make-primary"
+                                  onClick={() => handleSetPrimaryProductImage(idx)}
+                                  title="Set as primary storefront image"
+                                >
+                                  Set Main
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="prod-gallery-remove"
+                                onClick={() => handleRemoveProductImageAt(idx)}
+                                title="Remove this photo"
+                                aria-label={`Remove photo ${idx + 1}`}
+                              >
+                                ×
+                              </button>
+                            </div>
+                          ))}
+
+                          {canAddMore && (
+                            <button
+                              type="button"
+                              className="prod-gallery-add-tile"
+                              onClick={() => productImageInputRef.current?.click()}
+                              disabled={isUploadingProductImage}
+                              title={`Add more photos (${MAX_PRODUCT_IMAGES - galleryImages.length} left)`}
+                            >
+                              <Icons.plus width="18" height="18" />
+                              <span>{isUploadingProductImage ? '...' : 'Add Photo'}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Direct image path or URL input (adds to gallery up to 10) */}
                       <div className="prod-image-url-box" style={{ marginTop: '12px', background: '#f8faf9', padding: '10px 14px', borderRadius: '8px', border: '1px solid #e2ece6' }}>
                         <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#274C37', marginBottom: '6px' }}>
-                          Direct Image Path or Web URL
+                          Add Photo by Path or Web URL ({galleryImages.length}/{MAX_PRODUCT_IMAGES})
                         </label>
                         <div style={{ display: 'flex', gap: '8px' }}>
                           <input
                             type="text"
                             placeholder="e.g. /images/custom_thenee/herbal-tea-product.jpg or https://..."
-                            value={currentProductImg}
-                            onChange={(e) => {
-                              const val = e.target.value
-                              setEditingProduct((prev) => ({
-                                ...prev,
-                                cardImage: val,
-                                image: val,
-                                card_image: val,
-                                bottle: val,
-                                image_url: val,
-                                poster: val,
-                              }))
+                            value={newGalleryUrl}
+                            onChange={(e) => setNewGalleryUrl(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                handleAddGalleryImageUrl()
+                              }
                             }}
+                            disabled={!canAddMore}
                             style={{ flex: 1, padding: '7px 12px', fontSize: '0.82rem', borderRadius: '6px', border: '1px solid #ccd8d2', background: '#fff' }}
                           />
                           <button
                             type="button"
                             className="btn-prod-img-action edit"
+                            onClick={handleAddGalleryImageUrl}
+                            disabled={!canAddMore || !newGalleryUrl.trim()}
+                            style={{ padding: '7px 14px', whiteSpace: 'nowrap', borderRadius: '6px' }}
+                          >
+                            <Icons.plus width="14" height="14" />
+                            <span>Add URL</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-prod-img-action edit"
                             onClick={() => productImageInputRef.current?.click()}
-                            disabled={isUploadingProductImage}
+                            disabled={isUploadingProductImage || !canAddMore}
                             style={{ padding: '7px 14px', whiteSpace: 'nowrap', borderRadius: '6px' }}
                           >
                             <Icons.upload width="14" height="14" />
-                            <span>Browse Computer</span>
+                            <span>Browse</span>
                           </button>
                         </div>
                       </div>

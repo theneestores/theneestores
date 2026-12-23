@@ -259,6 +259,32 @@ export const DEFAULT_PODIS = [
 ]
 
 const PODI_IDS = new Set(['garlic-podi', 'curry-leaves-podi', 'moringa-podi', 'sesame-podi'])
+export const MAX_PRODUCT_IMAGES = 10
+
+export const normalizeProductImages = (item, fallbackImg = '') => {
+  const rawList = []
+  if (item && Array.isArray(item.images)) {
+    rawList.push(...item.images)
+  }
+  const primary = item?.cardImage || item?.image || item?.card_image || item?.image_url || item?.bottle || ''
+  if (primary && typeof primary === 'string' && primary.trim() !== '' && !rawList.includes(primary.trim())) {
+    rawList.unshift(primary.trim())
+  }
+  const cleaned = []
+  const seen = new Set()
+  for (const entry of rawList) {
+    if (typeof entry !== 'string') continue
+    const trimmed = entry.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    cleaned.push(trimmed)
+    if (cleaned.length >= MAX_PRODUCT_IMAGES) break
+  }
+  if (cleaned.length === 0 && fallbackImg) {
+    cleaned.push(fallbackImg)
+  }
+  return cleaned
+}
 
 const STORAGE_KEYS = {
   PRODUCTS: 'thenee_products_master',
@@ -270,8 +296,9 @@ const STORAGE_KEYS = {
 const compactProductsForStorage = (items) => {
   if (!Array.isArray(items)) return []
   return items.map((item) => {
-    const primaryImg = item.cardImage || item.image || item.card_image || item.image_url || ''
-    const compact = { ...item, cardImage: primaryImg }
+    const images = normalizeProductImages(item)
+    const primaryImg = images[0] || item.cardImage || item.image || item.card_image || item.image_url || ''
+    const compact = { ...item, cardImage: primaryImg, images }
     if (compact.image === primaryImg) delete compact.image
     if (compact.card_image === primaryImg) delete compact.card_image
     if (compact.image_url === primaryImg) delete compact.image_url
@@ -324,11 +351,19 @@ export const getProductImage = (p) => {
 
   if (typeof p === 'string') return defaultFallback
 
-  const candidate = p.cardImage || p.image || p.card_image || p.image_url || p.bottle
+  const gallery = Array.isArray(p.images) ? p.images.filter((img) => typeof img === 'string' && img.trim() !== '') : []
+  const candidate = p.cardImage || p.image || p.card_image || p.image_url || gallery[0] || p.bottle
   if (!candidate || typeof candidate !== 'string' || candidate.trim() === '') {
     return defaultFallback
   }
   return candidate
+}
+
+export const getProductImages = (p) => {
+  if (!p) return ['/images/custom_thenee/herbal-tea-product.jpg']
+  const primary = getProductImage(p)
+  if (typeof p === 'string') return [primary]
+  return normalizeProductImages(p, primary)
 }
 
 export const getProductBottle = (p) => {
@@ -361,6 +396,9 @@ const sanitizeProductList = (items, isPodiList = false) => {
       activeImg = defaultImg
     }
 
+    const images = normalizeProductImages({ ...item, cardImage: activeImg }, defaultImg)
+    activeImg = images[0] || activeImg
+
     let activeBottle = item.bottle || ''
     if (!activeBottle || typeof activeBottle !== 'string' || activeBottle.trim() === '') {
       activeBottle = defaultBottle
@@ -369,6 +407,7 @@ const sanitizeProductList = (items, isPodiList = false) => {
     return {
       ...item,
       price: cleanPrice,
+      images,
       cardImage: activeImg,
       image: activeImg,
       card_image: activeImg,
@@ -400,6 +439,9 @@ const formatProductFromDb = (row) => {
     activeBottle = defaultBottle
   }
 
+  const images = normalizeProductImages({ images: row.images, cardImage: activeImg }, defaultImg)
+  activeImg = images[0] || activeImg
+
   return {
     id: row.id,
     name: row.name || 'Herbal Product',
@@ -415,6 +457,7 @@ const formatProductFromDb = (row) => {
     tagline: row.tagline || '',
     description: row.description || '',
     ingredients: row.ingredients || '',
+    images,
     image: activeImg,
     cardImage: activeImg,
     card_image: activeImg,
@@ -515,7 +558,35 @@ export const productService = {
       }
 
       if (Array.isArray(data) && data.length > 0) {
-        const formatted = data.map(formatProductFromDb)
+        let galleriesMap = {}
+        try {
+          const { data: galleryRow } = await supabase
+            .from('site_content')
+            .select('content')
+            .eq('key', 'product_galleries')
+            .maybeSingle()
+          if (galleryRow?.content && typeof galleryRow.content === 'object') {
+            galleriesMap = galleryRow.content
+          }
+        } catch { }
+
+        const formatted = data.map((row) => {
+          const prod = formatProductFromDb(row)
+          const fallbackGallery = galleriesMap[prod.id]
+          if ((!Array.isArray(row.images) || row.images.length === 0) && Array.isArray(fallbackGallery) && fallbackGallery.length > 0) {
+            const mergedImages = normalizeProductImages({ images: fallbackGallery, cardImage: prod.cardImage })
+            return {
+              ...prod,
+              images: mergedImages,
+              cardImage: mergedImages[0] || prod.cardImage,
+              image: mergedImages[0] || prod.image,
+              card_image: mergedImages[0] || prod.card_image,
+              image_url: mergedImages[0] || prod.image_url,
+              poster: mergedImages[0] || prod.poster,
+            }
+          }
+          return prod
+        })
         const mainProds = sanitizeProductList(
           formatted.filter((p) => !PODI_IDS.has(p.id) && p.category !== 'podi'),
           false
@@ -554,7 +625,9 @@ export const productService = {
     const isPodi = PODI_IDS.has(productData.id) || productData.category === 'podi'
     const fallbackPrice = DEFAULT_PRICE_MAP[productData.id] || (isPodi ? 180 : 299)
     const cleanPrice = Number(productData.price) > 0 ? Number(productData.price) : fallbackPrice
-    const activeImg = productData.cardImage || productData.image || productData.card_image || productData.bottle || (isPodi ? '/images/custom_thenee/garlic-podi.jpg' : '/images/custom_thenee/herbal-tea-product.jpg')
+    const fallbackImg = isPodi ? '/images/custom_thenee/garlic-podi.jpg' : '/images/custom_thenee/herbal-tea-product.jpg'
+    const normalizedImages = normalizeProductImages(productData, fallbackImg)
+    const activeImg = normalizedImages[0] || fallbackImg
 
     const formattedProduct = {
       ...productData,
@@ -564,6 +637,7 @@ export const productService = {
       originalPrice: productData.originalPrice ? Number(productData.originalPrice) : null,
       stockCount: Number(productData.stockCount) > 0 ? Number(productData.stockCount) : 50,
       inStock: productData.inStock !== false,
+      images: normalizedImages,
       image: activeImg,
       cardImage: activeImg,
       card_image: activeImg,
@@ -613,6 +687,7 @@ export const productService = {
         ingredients: formattedProduct.ingredients || '',
         image: activeImg,
         card_image: activeImg,
+        images: normalizedImages,
         bottle: formattedProduct.bottle || activeImg,
         poster: formattedProduct.poster || activeImg,
         in_stock: formattedProduct.inStock,
@@ -650,9 +725,35 @@ export const productService = {
       if (!savedViaApi) {
         const { error } = await supabase.from('products').upsert(dbRow, { onConflict: 'id' })
         if (error) {
-          throw new Error(error.message || apiErrorMsg || 'Database save failed')
+          const msg = String(error.message || '')
+          if (msg.includes('images') && (msg.includes('column') || msg.includes('schema cache'))) {
+            const { images: _omitImages, ...dbRowWithoutImages } = dbRow
+            const retry = await supabase.from('products').upsert(dbRowWithoutImages, { onConflict: 'id' })
+            if (retry.error) {
+              throw new Error(retry.error.message || apiErrorMsg || 'Database save failed')
+            }
+          } else {
+            throw new Error(msg || apiErrorMsg || 'Database save failed')
+          }
         }
       }
+
+      // Sync multi-image gallery map to site_content so up-to-10-image galleries persist even before SQL migration
+      try {
+        const { data: existingRow } = await supabase
+          .from('site_content')
+          .select('content')
+          .eq('key', 'product_galleries')
+          .maybeSingle()
+        const nextGalleries = {
+          ...(existingRow?.content && typeof existingRow.content === 'object' ? existingRow.content : {}),
+          [formattedProduct.id]: normalizedImages,
+        }
+        await supabase.from('site_content').upsert(
+          { key: 'product_galleries', content: nextGalleries, updated_at: new Date().toISOString() },
+          { onConflict: 'key' }
+        )
+      } catch { }
       console.log(`Product "${formattedProduct.name}" successfully committed to cloud database!`)
     }
 
