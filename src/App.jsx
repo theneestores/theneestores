@@ -14,7 +14,7 @@ import Reviews from './components/Reviews'
 import PromoOffers from './components/PromoOffers'
 import Footer from './components/Footer'
 import CartDrawer from './components/CartDrawer'
-import ProductModal from './components/ProductModal'
+import ProductDetailPage from './components/ProductDetailPage'
 import AccountPage from './components/AccountPage'
 import ProductsPage from './components/ProductsPage'
 import FoodPodisPage from './components/FoodPodisPage'
@@ -51,6 +51,7 @@ const parseRouteFromHash = () => {
   if (hash.startsWith('account')) return 'account'
   if (hash.startsWith('login') || hash.startsWith('signin') || hash.startsWith('signup')) return 'login'
   if (hash.startsWith('checkout')) return 'checkout'
+  if (hash.startsWith('product/')) return 'product-detail'
   if (hash === 'products' || hash === 'catalog') return 'products'
   if (hash === 'podis' || hash === 'food-podis') return 'podis'
   if (hash === 'wellness' || hash === 'health-goals') return 'wellness'
@@ -140,8 +141,21 @@ function markAccountAsPrompted(email) {
   } catch {}
 }
 
+const parseProductIdFromHash = () => {
+  if (typeof window === 'undefined') return null
+  const hash = window.location.hash.replace('#', '')
+  if (!hash.startsWith('product/')) return null
+  const raw = hash.slice('product/'.length)
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
 const AppContent = () => {
   const [route, setRoute] = useState(parseRouteFromHash)
+  const [activeProductId, setActiveProductId] = useState(parseProductIdFromHash)
 
   useLenis()
   const { toastMessage, isLoggedIn, authLoading, currentUser, loginUser } = useCart()
@@ -155,6 +169,7 @@ const AppContent = () => {
   useEffect(() => {
     const handleHashChange = () => {
       setRoute(parseRouteFromHash())
+      setActiveProductId(parseProductIdFromHash())
     }
 
     window.addEventListener('hashchange', handleHashChange)
@@ -209,7 +224,7 @@ const AppContent = () => {
       cancelAnimationFrame(rafId)
       clearTimeout(timer)
     }
-  }, [route])
+  }, [route, activeProductId])
 
   const navigateToAccount = () => {
     if (isLoggedIn) {
@@ -291,6 +306,9 @@ const AppContent = () => {
         )
       )}
       {route === 'products' && <ProductsPage onOpenAccount={navigateToAccount} />}
+      {route === 'product-detail' && (
+        <ProductDetailPage productId={activeProductId} onOpenAccount={navigateToAccount} />
+      )}
       {route === 'podis' && <FoodPodisPage onOpenAccount={navigateToAccount} />}
       {route === 'wellness' && <HealthGoalsPage onOpenAccount={navigateToAccount} />}
       {route === 'about' && <OurStoryPage onOpenAccount={navigateToAccount} />}
@@ -318,7 +336,6 @@ const AppContent = () => {
       )}
 
       <CartDrawer />
-      <ProductModal />
 
       {/* Mandatory Profile & Password Setup for Google Sign-Up Users (Asked strictly ONCE per account) */}
       {isLoggedIn &&

@@ -9,8 +9,19 @@ const CartContext = createContext()
 
 export const CartProvider = ({ children }) => {
   const [isCartOpen, setIsCartOpen] = useState(false)
-  const [selectedProduct, setSelectedProduct] = useState(null)
+  const [selectedProduct, setSelectedProductState] = useState(null)
   const [toastMessage, setToastMessage] = useState(null)
+
+  const setSelectedProduct = (product) => {
+    setSelectedProductState(product || null)
+    if (product && product.id && typeof window !== 'undefined') {
+      const targetHash = `product/${encodeURIComponent(product.id)}`
+      if (window.location.hash !== `#${targetHash}`) {
+        window.location.hash = targetHash
+      }
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    }
+  }
 
   // Authenticated user state
   const [currentUser, setCurrentUser] = useState(() => {
